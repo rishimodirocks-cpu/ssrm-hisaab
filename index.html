@@ -149,7 +149,8 @@
       totalSupplied:"Total Supplied", totalPaid:"Total Paid", balanceDue:"Balance Due (We Owe)",
       balanceAdv:"Advance Paid", clear:"All Clear ✓",
       history:"Transaction History", noTx:"No transactions yet", noSuppliers:"No suppliers added yet",
-      qtyCol:"Qty", rateCol:"Rate", amtCol:"₹", balCol:"Bal",
+      qtyCol:"Qty", rateCol:"Rate", amtCol:"₹", balCol:"Bal", roCol:"R/O",
+      roundOff:"Round off", amountBeforeRO:"Amount before round off",
       printSlip:"🖨 Share Statement", lang:"বাংলা",
       welcomeSupplier:"Enter your phone number and secret code to see your hisaab.",
       staffWelcome:"Staff mode — you can add new entries only. To correct an entry, call the admin.",
@@ -219,7 +220,8 @@
       totalSupplied:"মোট সাপ্লাই", totalPaid:"মোট পরিশোধ", balanceDue:"বাকি টাকা (আমাদের দিতে হবে)",
       balanceAdv:"অগ্রিম দেওয়া হয়েছে", clear:"হিসাব ক্লিয়ার ✓",
       history:"লেনদেনের তালিকা", noTx:"এখনও কোনো লেনদেন নেই", noSuppliers:"এখনও কোনো সাপ্লায়ার নেই",
-      qtyCol:"পরিমাণ", rateCol:"দর", amtCol:"টাকা", balCol:"ব্যালেন্স",
+      qtyCol:"পরিমাণ", rateCol:"দর", amtCol:"টাকা", balCol:"ব্যালেন্স", roCol:"রাউন্ড অফ",
+      roundOff:"রাউন্ড অফ", amountBeforeRO:"রাউন্ড অফের আগে টাকা",
       printSlip:"🖨 স্টেটমেন্ট শেয়ার করুন", lang:"English",
       welcomeSupplier:"আপনার ফোন নম্বর ও গোপন কোড দিয়ে হিসাব দেখুন।",
       staffWelcome:"স্টাফ মোড — শুধু নতুন এন্ট্রি যোগ করতে পারবেন। কোনো ভুল হলে অ্যাডমিনকে জানান।",
@@ -311,6 +313,37 @@
     setTimeout(()=>d.remove(),2500);
   }
   function fmtMoney(n){ return '₹'+Math.round(n||0).toLocaleString('en-IN'); }
+  function fmtMoney2(n){ return '₹'+(Number(n)||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+  function r2(n){ return Math.round((Number(n)||0)*100)/100; }
+  function r3(n){ return Math.round((Number(n)||0)*1000)/1000; }
+  // Round-off shown as +0.40 / −0.40; '—' for entries saved before round-off existed
+  function fmtRO(n){
+    if(n===undefined||n===null||n==='') return '—';
+    n=r2(n); if(n===0) return '0.00';
+    return (n>0?'+':'−')+Math.abs(n).toFixed(2);
+  }
+  // One calculation used by the form preview AND by save, so they always match.
+  // Moisture accepts up to 3 decimals; net qty kept to 3 decimals (0.1 kg);
+  // each line amount to paise; the total is rounded to the nearest rupee.
+  function computeSupply(rows, moisture){
+    moisture=r3(moisture);
+    const lines=rows.map(row=>{
+      const grossQty=r3(parseFloat(row.qty)||0);
+      const rate=parseFloat(row.rate)||0;
+      const qualityCut=parseFloat(row.qualityCut)||0;
+      const netQty=r3(grossQty*(1-moisture/100));
+      const effRate=rate-qualityCut;
+      const lineAmount=r2(netQty*effRate);
+      return { variety:row.variety, bags:parseFloat(row.bags)||0, grossQty, netQty, rate, qualityCut, effRate, lineAmount };
+    });
+    const valid=lines.filter(v=>v.grossQty>0&&v.rate>0);
+    const totalGross=r3(valid.reduce((s,v)=>s+v.grossQty,0));
+    const totalNet=r3(valid.reduce((s,v)=>s+v.netQty,0));
+    const amountBeforeRound=r2(valid.reduce((s,v)=>s+v.lineAmount,0));
+    const amount=Math.round(amountBeforeRound);
+    const roundOff=r2(amount-amountBeforeRound);
+    return { moisture, lines, valid, totalGross, totalNet, amountBeforeRound, roundOff, amount };
+  }
   function fmtDate(d){
     try{ return new Date(d).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}); }
     catch(e){ return d; }
@@ -583,14 +616,14 @@
           ${s_ob.openingDate?`<div style="font-size:11px;color:var(--muted);">${fmtDate(s_ob.openingDate)}</div>`:''}
           ${s_ob.openingNote?`<div style="font-size:11px;color:var(--muted);">${escapeHtml(s_ob.openingNote)}</div>`:''}
         </td>
-        <td>—</td><td>—</td>
+        <td>—</td><td>—</td><td>—</td>
         <td>${fmtMoney(Math.abs(opening))}<br><span style="font-size:10px;color:var(--muted);">${opening>0?(LANG==='bn'?'বাকি':'Due'):LANG==='bn'?'অগ্রিম':'Advance'}</span></td>
         <td style="font-weight:700;">${fmtMoney(opening)}</td>
       </tr>`;
     }
 
     if(txs.length===0 && opening===0){
-      rows=`<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px;">${t('noTx')}</td></tr>`;
+      rows=`<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">${t('noTx')}</td></tr>`;
     } else if(txs.length>0) {
       txs.forEach(tx=>{
         running+=(tx.type==='supply'?tx.amount:-tx.amount);
@@ -611,7 +644,8 @@
           const vehicle=tx.vehicleNo||'';
           const mCut=tx.moistureCut||0;
           if(vehicle) supplyDetail+=`<div style="font-size:11px;color:#374151;margin-top:3px;">🚛 ${escapeHtml(vehicle)}</div>`;
-          if(mCut>0) supplyDetail+=`<div style="font-size:11px;color:var(--danger);">💧 Moisture: −${mCut}%</div>`;
+          if(mCut>0) supplyDetail+=`<div style="font-size:11px;color:var(--danger);">💧 Moisture: −${mCut}%${tx.netQty?' → Net '+tx.netQty+' Q':''}</div>`;
+          if(tx.amountBeforeRound!==undefined) supplyDetail+=`<div style="font-size:11px;color:#374151;">🧮 ${fmtMoney2(tx.amountBeforeRound)} ${t('roundOff')} ${fmtRO(tx.roundOff)} = <b>${fmtMoney(tx.amount)}</b></div>`;
           // multi-variety breakdown
           if(tx.varieties && tx.varieties.length>0){
             tx.varieties.forEach(v=>{
@@ -619,7 +653,7 @@
               supplyDetail+=`<div style="font-size:11px;color:#374151;margin-top:2px;">
                 🌾 <b>${escapeHtml(v.variety)}</b>: ${v.grossQty}Q
                 ${v.qualityCut>0?`<span style="color:var(--danger);">−₹${v.qualityCut}/Q</span>`:''}
-                → ${fmtMoney(v.lineAmount)}</div>`;
+                → ${fmtMoney2(v.lineAmount)}</div>`;
             });
           } else {
             // legacy single-variety display
@@ -658,6 +692,7 @@
           </td>
           <td>${grossQtyDisplay}</td>
           <td>${tx.type==='supply'?fmtMoney(tx.rate):'-'}</td>
+          <td style="white-space:nowrap;">${tx.type==='supply'?fmtRO(tx.roundOff):'-'}</td>
           <td>${fmtMoney(tx.amount)}</td>
           <td style="font-weight:700;">${fmtMoney(running)}</td>
         </tr>`;
@@ -735,7 +770,7 @@
       <div class="card" style="overflow-x:auto;">
         <div style="font-weight:700;margin-bottom:8px;">${t('history')}</div>
         <table>
-          <thead><tr><th>${t('date')}</th><th>${t('qtyCol')}</th><th>${t('rateCol')}</th><th>${t('amtCol')}</th><th>${t('balCol')}</th></tr></thead>
+          <thead><tr><th>${t('date')}</th><th>${t('qtyCol')}</th><th>${t('rateCol')}</th><th>${t('roCol')}</th><th>${t('amtCol')}</th><th>${t('balCol')}</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>
@@ -810,7 +845,7 @@
           </div>
           <div id="moistureField" style="${(e.moistureCut||0)>0?'':'display:none;'}">
             <label>${t('moistureCut')} <span style="font-weight:400;color:var(--muted);font-size:12px;">(applies to all varieties)</span></label>
-            <input type="number" id="fMoisture" value="${(e.moistureCut||0)>0?e.moistureCut:''}" min="0" max="20" step="0.5" placeholder="e.g. 2" oninput="A.refreshAllCalcs()"/>
+            <input type="number" id="fMoisture" value="${(e.moistureCut||0)>0?e.moistureCut:''}" min="0" max="20" step="any" inputmode="decimal" placeholder="e.g. 1.25" oninput="A.refreshAllCalcs()"/>
           </div>
           <div style="font-weight:600;color:var(--muted);font-size:13px;margin:8px 0 6px;">${t('varietyRows')}</div>
           <div id="varietyRowsContainer"></div>
@@ -893,25 +928,24 @@
     refreshAllCalcs();
   }
 
+  function currentMoisture(){
+    if(!document.getElementById('fMoistureCheck')?.checked) return 0;
+    return r3(parseFloat(document.getElementById('fMoisture')?.value)||0);
+  }
   function refreshAllCalcs(){
     // Only updates calc display divs — never touches input fields
-    const moisture=parseFloat(document.getElementById('fMoisture')?.value)||0;
+    const moisture=currentMoisture();
     varietyRows.forEach((_,i)=>refreshCalc(i,moisture));
     updateSupplyBreakdown(moisture);
   }
 
   function refreshCalc(i,moisture){
-    const grossQty=parseFloat(varietyRows[i]?.qty)||0;
-    const rate=parseFloat(varietyRows[i]?.rate)||0;
-    const qualityCut=parseFloat(varietyRows[i]?.qualityCut)||0;
-    const netQty=parseFloat((grossQty*(1-moisture/100)).toFixed(2));
-    const effRate=rate-qualityCut;
-    const lineAmt=parseFloat((netQty*effRate).toFixed(2));
     const el=document.getElementById('lineAmt_'+i);
-    if(!el) return;
-    if(grossQty>0&&rate>0){
+    if(!el||!varietyRows[i]) return;
+    const v=computeSupply([varietyRows[i]],moisture).lines[0];
+    if(v.grossQty>0&&v.rate>0){
       el.style.display='block';
-      el.innerHTML=netQty+' Q × '+fmtMoney(effRate)+' = <b>'+fmtMoney(lineAmt)+'</b>'
+      el.innerHTML=v.netQty+' Q × '+fmtMoney2(v.effRate)+' = <b>'+fmtMoney2(v.lineAmount)+'</b>'
         +(moisture>0?' <span style="color:var(--danger);font-size:11px;">(after '+moisture+'% moisture)</span>':'');
     } else { el.style.display='none'; }
   }
@@ -919,15 +953,13 @@
   function updateSupplyBreakdown(moisture){
     const bd=document.getElementById('supplyBreakdown');
     if(!bd) return;
-    let totalGross=0,totalNet=0,totalAmt=0;
-    varietyRows.forEach(row=>{
-      const g=parseFloat(row.qty)||0;
-      const n=parseFloat((g*(1-moisture/100)).toFixed(2));
-      const eff=(parseFloat(row.rate)||0)-(parseFloat(row.qualityCut)||0);
-      totalGross+=g; totalNet=parseFloat((totalNet+n).toFixed(2)); totalAmt+=n*eff;
-    });
-    if(totalGross>0){
-      bd.innerHTML='<div class="card" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:12px;text-align:center;margin-bottom:12px;"><div style="font-size:13px;color:var(--muted);">'+t('totalGross')+': '+totalGross.toFixed(2)+' Q &nbsp;|&nbsp; '+t('totalNet')+': '+totalNet.toFixed(2)+' Q</div><div style="font-size:22px;font-weight:800;color:var(--brand);margin-top:4px;">✅ '+t('totalPayable')+': '+fmtMoney(totalAmt)+'</div></div>';
+    const c=computeSupply(varietyRows,moisture);
+    if(c.totalGross>0){
+      bd.innerHTML='<div class="card" style="background:#f0fdf4;border:1px solid #bbf7d0;padding:12px;margin-bottom:12px;">'
+        +'<div style="font-size:13px;color:var(--muted);text-align:center;">'+t('totalGross')+': '+c.totalGross+' Q &nbsp;|&nbsp; '+t('totalNet')+': '+c.totalNet+' Q</div>'
+        +'<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:8px;"><span>'+t('amountBeforeRO')+'</span><b>'+fmtMoney2(c.amountBeforeRound)+'</b></div>'
+        +'<div style="display:flex;justify-content:space-between;font-size:14px;margin-top:2px;"><span>'+t('roundOff')+'</span><b>'+fmtRO(c.roundOff)+'</b></div>'
+        +'<div style="font-size:22px;font-weight:800;color:var(--brand);margin-top:8px;text-align:center;border-top:1px solid #bbf7d0;padding-top:8px;">✅ '+t('totalPayable')+': '+fmtMoney(c.amount)+'</div></div>';
     } else { bd.innerHTML=''; }
   }
 
@@ -977,27 +1009,17 @@
 
     if(type==='supply'){
       const moistureChecked=document.getElementById('fMoistureCheck')?.checked||false;
-      const moisture=moistureChecked?(parseFloat(document.getElementById('fMoisture')?.value)||0):0;
+      const moisture=moistureChecked?r3(parseFloat(document.getElementById('fMoisture')?.value)||0):0;
+      if(moisture<0||moisture>=100){ showToast(LANG==='bn'?'আর্দ্রতা কর্তন ঠিক করুন':'Check the moisture cut'); return; }
       const vehicleNo=(document.getElementById('fVehicle').value||'').trim().toUpperCase();
-      // build variety rows from state
-      const varieties=varietyRows.map(row=>{
-        const grossQty=parseFloat(row.qty)||0;
-        const rate=parseFloat(row.rate)||0;
-        const qualityCut=parseFloat(row.qualityCut)||0;
-        const netQty=parseFloat((grossQty*(1-moisture/100)).toFixed(2));
-        const effRate=rate-qualityCut;
-        const lineAmount=parseFloat((netQty*effRate).toFixed(2));
-        return { variety:row.variety, bags:parseFloat(row.bags)||0, grossQty, netQty, rate, qualityCut, lineAmount };
-      });
-      const validRows=varieties.filter(v=>v.grossQty>0&&v.rate>0);
+      const c=computeSupply(varietyRows,moisture);
+      const validRows=c.valid.map(({effRate,...v})=>v);
       if(validRows.length===0){ showToast(LANG==='bn'?'অন্তত একটি জাতের পরিমাণ ও দর দিন':'Enter qty and rate for at least one variety'); return; }
-      const totalGross=parseFloat(validRows.reduce((s,v)=>s+v.grossQty,0).toFixed(2));
-      const totalNet=parseFloat(validRows.reduce((s,v)=>s+v.netQty,0).toFixed(2));
-      const totalAmount=parseFloat(validRows.reduce((s,v)=>s+v.lineAmount,0).toFixed(2));
       txData={ vehicleNo, moistureCut:moisture, varieties:validRows,
-        grossQty:totalGross, netQty:totalNet, amount:totalAmount,
+        grossQty:c.totalGross, netQty:c.totalNet,
+        amountBeforeRound:c.amountBeforeRound, roundOff:c.roundOff, amount:c.amount,
         // legacy fields for backward compat
-        qty:totalGross, rate:validRows[0]?.rate||0, variety:validRows.map(v=>v.variety).join('+'),
+        qty:c.totalGross, rate:validRows[0]?.rate||0, variety:validRows.map(v=>v.variety).join('+'),
         qualityCut: validRows.length===1 ? validRows[0].qualityCut : 0 };
     } else {
       const amount=parseFloat(document.getElementById('fAmt').value)||0;
@@ -1182,10 +1204,10 @@
       ['Total Supplied','Total Paid','Balance Due'],
       [fmtMoney(bal.supplied), fmtMoney(bal.paid), fmtMoney(Math.abs(bal.due))+(bal.due>0?' (Due)':bal.due<0?' (Advance)':' (Clear)')],
       [''],
-      ['Date','Type','Vehicle','Variety','Gross Qty','Net Qty','Rate','Amount','Balance','Entry Time']
+      ['Date','Type','Vehicle','Variety','Gross Qty','Moisture %','Net Qty','Rate','Amount before R/O','Round Off','Amount','Balance','Entry Time']
     ];
     let running=bal.opening;
-    if(bal.opening) rows.push([s.openingDate||'','Opening balance','','','','','','₹'+Math.round(bal.opening).toLocaleString('en-IN'),'₹'+Math.round(running).toLocaleString('en-IN'),'']);
+    if(bal.opening) rows.push([s.openingDate||'','Opening balance','','','','','','','','','₹'+Math.round(bal.opening).toLocaleString('en-IN'),'₹'+Math.round(running).toLocaleString('en-IN'),'']);
     txs.forEach(tx=>{
       running+=(tx.type==='supply'?tx.amount:-tx.amount);
       const varieties=tx.varieties?tx.varieties.map(v=>v.variety+':'+v.grossQty+'Q').join(' | '):(tx.variety||'');
@@ -1196,8 +1218,11 @@
         tx.vehicleNo||'',
         varieties,
         tx.type==='supply'?(tx.grossQty||tx.qty||0)+'Q':'',
-        tx.type==='supply'?(tx.netQty||tx.grossQty||0)+'Q':'',
+        tx.type==='supply'?(tx.moistureCut||0):'',
+        tx.type==='supply'?(tx.netQty||tx.grossQty||tx.qty||0)+'Q':'',
         tx.type==='supply'?('₹'+(tx.rate||0)):(''),
+        tx.type==='supply'&&tx.amountBeforeRound!==undefined?tx.amountBeforeRound.toFixed(2):'',
+        tx.type==='supply'?fmtRO(tx.roundOff):'',
         '₹'+Math.round(tx.amount||0).toLocaleString('en-IN'),
         '₹'+Math.round(running).toLocaleString('en-IN'),
         entryTime
@@ -1231,7 +1256,8 @@
           ? tx.varieties.map(v=>`${v.variety} ${v.grossQty}Q@₹${v.rate}${v.qualityCut>0?' (-₹'+v.qualityCut+'/Q)':''}`).join(', ')
           : `${tx.variety||''} ${tx.grossQty||tx.qty||0}Q@₹${tx.rate||0}${tx.qualityCut>0?' (-₹'+tx.qualityCut+'/Q)':''}`;
         body+=`${fmtDate(tx.date)} - ${t('supply')}${tx.vehicleNo?' - 🚛'+tx.vehicleNo:''} - ${vars}`;
-        if(tx.moistureCut>0) body+=` | Moisture:${tx.moistureCut}%`;
+        if(tx.moistureCut>0) body+=` | Moisture:${tx.moistureCut}% → Net ${tx.netQty||''}Q`;
+        if(tx.amountBeforeRound!==undefined) body+=` | ${fmtMoney2(tx.amountBeforeRound)} R/O ${fmtRO(tx.roundOff)}`;
         body+=` = ${fmtMoney(tx.amount)}\n`;
       } else {
         body+=`${fmtDate(tx.date)} - ${t('payment')}${tx.paymentMode?' ('+t(tx.paymentMode)+')':''} - ${fmtMoney(tx.amount)}\n`;
@@ -1451,8 +1477,8 @@
       const txs=supplierTx(s.id);
       allRows.push([s.name+(s.phone?' ('+s.phone+')':'')]);
       allRows.push(['Total Supplied: '+fmtMoney(bal.supplied),'Total Paid: '+fmtMoney(bal.paid),'Balance: '+fmtMoney(Math.abs(bal.due))+(bal.due>0?' DUE':bal.due<0?' ADVANCE':' CLEAR')]);
-      allRows.push(['Date','Type','Vehicle','Variety','Gross Qty (Q)','Moisture %','Net Qty (Q)','Rate ₹/Q','Quality Cut ₹/Q','Amount ₹','Payment Mode','Note','Entered By','Entry Time']);
-      if(bal.opening) allRows.push([s.openingDate||'','Opening balance','','','','','','','',bal.opening,'',s.openingNote||'','','']);
+      allRows.push(['Date','Type','Vehicle','Variety','Gross Qty (Q)','Moisture %','Net Qty (Q)','Rate ₹/Q','Quality Cut ₹/Q','Amount before R/O ₹','Round Off ₹','Amount ₹','Payment Mode','Note','Entered By','Entry Time']);
+      if(bal.opening) allRows.push([s.openingDate||'','Opening balance','','','','','','','','','',bal.opening,'',s.openingNote||'','','']);
       if(txs.length===0 && !bal.opening){
         allRows.push(['(No entries)']);
       } else {
@@ -1464,14 +1490,17 @@
               ?tx.varieties.map(v=>v.variety+':'+v.grossQty+'Q@₹'+v.rate+(v.qualityCut>0?'(-₹'+v.qualityCut+')':'')).join(' | ')
               :(tx.variety||'');
             allRows.push([tx.date,'Supply',tx.vehicleNo||'',varieties,
-              tx.grossQty||tx.qty||0,tx.moistureCut||0,tx.netQty||tx.grossQty||0,
-              tx.rate||0,tx.qualityCut||0,tx.amount||0,'',tx.note||'',enteredBy,entryTime]);
+              tx.grossQty||tx.qty||0,tx.moistureCut||0,tx.netQty||tx.grossQty||tx.qty||0,
+              tx.rate||0,tx.qualityCut||0,
+              tx.amountBeforeRound!==undefined?tx.amountBeforeRound.toFixed(2):'',
+              tx.roundOff!==undefined?r2(tx.roundOff).toFixed(2):'',
+              tx.amount||0,'',tx.note||'',enteredBy,entryTime]);
           } else {
-            allRows.push([tx.date,'Payment','','','','','','','',tx.amount||0,
+            allRows.push([tx.date,'Payment','','','','','','','','','',tx.amount||0,
               tx.paymentMode?t(tx.paymentMode):'',tx.note||'',enteredBy,entryTime]);
           }
         });
-        allRows.push(['','','','','','','','','','Balance: '+fmtMoney(Math.abs(bal.due))+(bal.due>0?' DUE':bal.due<0?' ADVANCE':' CLEAR'),'','','','']);
+        allRows.push(['','','','','','','','','','','','Balance: '+fmtMoney(Math.abs(bal.due))+(bal.due>0?' DUE':bal.due<0?' ADVANCE':' CLEAR'),'','','','']);
       }
       allRows.push(['']);
     });
