@@ -317,6 +317,7 @@
   function fmtMoney2(n){ return '₹'+(Number(n)||0).toLocaleString('en-IN',{minimumFractionDigits:2,maximumFractionDigits:2}); }
   function r2(n){ return Math.round((Number(n)||0)*100)/100; }
   function r3(n){ return Math.round((Number(n)||0)*1000)/1000; }
+  function r4(n){ return Math.round((Number(n)||0)*10000)/10000; }
   // Round-off shown as +0.40 / −0.40; '—' for entries saved before round-off existed
   function fmtRO(n){
     if(n===undefined||n===null||n==='') return '—';
@@ -324,22 +325,22 @@
     return (n>0?'+':'−')+Math.abs(n).toFixed(2);
   }
   // One calculation used by the form preview AND by save, so they always match.
-  // Moisture accepts up to 3 decimals; net qty kept to 3 decimals (0.1 kg);
+  // Moisture accepts up to 3 decimals; quantities kept to 4 decimals (10 g);
   // each line amount to paise; the total is rounded to the nearest rupee.
   function computeSupply(rows, moisture){
     moisture=r3(moisture);
     const lines=rows.map(row=>{
-      const grossQty=r3(parseFloat(row.qty)||0);
+      const grossQty=r4(parseFloat(row.qty)||0);
       const rate=parseFloat(row.rate)||0;
       const qualityCut=parseFloat(row.qualityCut)||0;
-      const netQty=r3(grossQty*(1-moisture/100));
+      const netQty=r4(grossQty*(1-moisture/100));
       const effRate=rate-qualityCut;
       const lineAmount=r2(netQty*effRate);
       return { variety:row.variety, bags:parseFloat(row.bags)||0, grossQty, netQty, rate, qualityCut, effRate, lineAmount };
     });
     const valid=lines.filter(v=>v.grossQty>0&&v.rate>0);
-    const totalGross=r3(valid.reduce((s,v)=>s+v.grossQty,0));
-    const totalNet=r3(valid.reduce((s,v)=>s+v.netQty,0));
+    const totalGross=r4(valid.reduce((s,v)=>s+v.grossQty,0));
+    const totalNet=r4(valid.reduce((s,v)=>s+v.netQty,0));
     const amountBeforeRound=r2(valid.reduce((s,v)=>s+v.lineAmount,0));
     const amount=Math.round(amountBeforeRound);
     const roundOff=r2(amount-amountBeforeRound);
