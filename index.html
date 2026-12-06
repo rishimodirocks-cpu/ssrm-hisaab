@@ -72,6 +72,12 @@
     background:#1f2937;color:#fff;padding:12px 20px;border-radius:10px;font-size:14px;
     z-index:100;box-shadow:0 4px 12px rgba(0,0,0,0.2);max-width:90%;text-align:center;}
   .audit-trail{font-size:11px;color:#9ca3af;margin-top:4px;font-style:italic;}
+  .lf-bar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;}
+  .chip{padding:8px 12px;border-radius:20px;border:1.5px solid #d1d5db;background:#fff;
+    font-size:13px;font-weight:600;color:var(--text);cursor:pointer;}
+  .chip.on{background:var(--brand);border-color:var(--brand);color:#fff;}
+  .month-row td{background:#f3f4f6;font-weight:700;font-size:13px;color:var(--text);padding:8px 6px;}
+  .month-row .msub{font-weight:600;font-size:11px;color:var(--muted);margin-top:2px;}
   .mode-badge{display:inline-block;padding:3px 10px;border-radius:20px;font-size:12px;
     font-weight:700;margin-bottom:12px;}
 </style>
@@ -94,6 +100,8 @@
   let currentMode = 'supplier'; // 'supplier' | 'staff' | 'admin'
   let varietyRows = []; // holds multi-variety state for supply form
   let currentStaffId = null; // tracks which staff member is logged in
+  let LF = {type:'all', month:'all', order:'new'}; // ledger filter: type, month (YYYY-MM), order
+  let ledgerFilterFor = null; // which supplier the filter belongs to
 
   // ── TRANSLATIONS ──────────────────────────────────────────────
   const T = {
@@ -151,6 +159,9 @@
       balanceAdv:"Advance Paid", clear:"All Clear ✓",
       history:"Transaction History", noTx:"No transactions yet", noSuppliers:"No suppliers added yet",
       qtyCol:"Qty", rateCol:"Rate", amtCol:"₹", balCol:"Bal", roCol:"R/O",
+      fAll:"All", allMonths:"All months", newestFirst:"Newest first", oldestFirst:"Oldest first",
+      monthStart:"Balance at start of month", monthEnd:"Balance at end of month",
+      noMatch:"No entries for this selection", entriesWord:"entries", showing:"Showing",
       roundOff:"Round off", amountBeforeRO:"Amount before round off",
       printSlip:"🖨 Share Statement", lang:"বাংলা",
       welcomeSupplier:"Enter your phone number and secret code to see your hisaab.",
@@ -222,6 +233,9 @@
       balanceAdv:"অগ্রিম দেওয়া হয়েছে", clear:"হিসাব ক্লিয়ার ✓",
       history:"লেনদেনের তালিকা", noTx:"এখনও কোনো লেনদেন নেই", noSuppliers:"এখনও কোনো সাপ্লায়ার নেই",
       qtyCol:"পরিমাণ", rateCol:"দর", amtCol:"টাকা", balCol:"ব্যালেন্স", roCol:"রাউন্ড অফ",
+      fAll:"সব", allMonths:"সব মাস", newestFirst:"নতুন আগে", oldestFirst:"পুরনো আগে",
+      monthStart:"মাসের শুরুতে ব্যালেন্স", monthEnd:"মাসের শেষে ব্যালেন্স",
+      noMatch:"এই বাছাইয়ে কোনো এন্ট্রি নেই", entriesWord:"টি এন্ট্রি", showing:"দেখানো হচ্ছে",
       roundOff:"রাউন্ড অফ", amountBeforeRO:"রাউন্ড অফের আগে টাকা",
       printSlip:"🖨 স্টেটমেন্ট শেয়ার করুন", lang:"English",
       welcomeSupplier:"আপনার ফোন নম্বর ও গোপন কোড দিয়ে হিসাব দেখুন।",
@@ -359,6 +373,36 @@
     document.getElementById('screens').innerHTML=`<div class="scr active">${html}</div>`;
   }
 
+  function monthKey(d){ return (d||'').toString().slice(0,7); }
+  function monthLabel(mk){
+    const [y,m]=mk.split('-').map(Number);
+    if(!y||!m) return mk||'—';
+    return new Date(y,m-1,1).toLocaleDateString(LANG==='bn'?'bn-IN':'en-IN',{month:'long',year:'numeric'});
+  }
+  function dueLabel(n){ return n>0?(LANG==='bn'?'বাকি':'Due'):n<0?(LANG==='bn'?'অগ্রিম':'Advance'):t('clear'); }
+  // Entries for a supplier with the true running balance after each one,
+  // narrowed to the current filter. Balance always counts ALL entries.
+  function filteredLedger(id){
+    if(ledgerFilterFor!==id){ LF={type:'all',month:'all',order:'new'}; ledgerFilterFor=id; }
+    const s=DATA.suppliers.find(x=>x.id===id)||{};
+    const opening=parseFloat(s.openingBalance)||0;
+    let running=opening;
+    const all=supplierTx(id).map(tx=>{ running+=(tx.type==='supply'?tx.amount:-tx.amount); return {tx,bal:running}; });
+    const months=[...new Set(all.map(r=>monthKey(r.tx.date)))].sort().reverse();
+    if(LF.month!=='all' && !months.includes(LF.month)) LF.month='all';
+    const shown=all.filter(r=>(LF.type==='all'||r.tx.type===LF.type)&&(LF.month==='all'||monthKey(r.tx.date)===LF.month));
+    let monthInfo=null;
+    if(LF.month!=='all'){
+      const before=all.filter(r=>monthKey(r.tx.date)<LF.month);
+      const inMonth=all.filter(r=>monthKey(r.tx.date)===LF.month);
+      const start=before.length?before[before.length-1].bal:opening;
+      const sup=inMonth.filter(r=>r.tx.type==='supply').reduce((a,r)=>a+r.tx.amount,0);
+      const paid=inMonth.filter(r=>r.tx.type!=='supply').reduce((a,r)=>a+r.tx.amount,0);
+      monthInfo={start, sup, paid, end:start+sup-paid};
+    }
+    return {opening, all, months, shown, monthInfo};
+  }
+  function setLedgerFilter(k,v){ LF[k]=v; viewLedger(currentSupplierId); }
   function supplierTx(id){
     return DATA.transactions
       .filter(tx=>tx.supplierId===id && !tx.deleted)
@@ -609,11 +653,9 @@
     const bal=supplierBalance(id);
     const s_ob=DATA.suppliers.find(x=>x.id===id)||{};
     const opening=parseFloat(s_ob.openingBalance)||0;
-    let running=opening, rows='';
-
-    // Opening balance row
-    if(opening!==0){
-      rows+=`<tr style="background:#f0f9ff;">
+    const L=filteredLedger(id);
+    let rows='';
+    const openingRow = opening===0 ? '' : `<tr style="background:#f0f9ff;">
         <td><span class="tag" style="background:#dbeafe;color:#1e40af;">${t('openingBalanceLabel')}</span>
           ${s_ob.openingDate?`<div style="font-size:11px;color:var(--muted);">${fmtDate(s_ob.openingDate)}</div>`:''}
           ${s_ob.openingNote?`<div style="font-size:11px;color:var(--muted);">${escapeHtml(s_ob.openingNote)}</div>`:''}
@@ -622,13 +664,27 @@
         <td>${fmtMoney(Math.abs(opening))}<br><span style="font-size:10px;color:var(--muted);">${opening>0?(LANG==='bn'?'বাকি':'Due'):LANG==='bn'?'অগ্রিম':'Advance'}</span></td>
         <td style="font-weight:700;">${fmtMoney(opening)}</td>
       </tr>`;
-    }
 
-    if(txs.length===0 && opening===0){
-      rows=`<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">${t('noTx')}</td></tr>`;
-    } else if(txs.length>0) {
-      txs.forEach(tx=>{
-        running+=(tx.type==='supply'?tx.amount:-tx.amount);
+    const showOpening = opening!==0 && LF.type==='all' && LF.month==='all';
+    const list = LF.order==='new' ? L.shown.slice().reverse() : L.shown;
+    if(showOpening && LF.order==='old') rows+=openingRow;
+    if(list.length===0 && !showOpening){
+      rows+=`<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">${txs.length===0&&opening===0?t('noTx'):t('noMatch')}</td></tr>`;
+    }
+    let curMonth=null;
+    list.forEach(({tx, bal:rowBal})=>{
+      const mk=monthKey(tx.date);
+      if(mk!==curMonth){
+        curMonth=mk;
+        const inM=list.filter(r=>monthKey(r.tx.date)===mk);
+        const mSup=inM.filter(r=>r.tx.type==='supply').reduce((a,r)=>a+r.tx.amount,0);
+        const mPaid=inM.filter(r=>r.tx.type!=='supply').reduce((a,r)=>a+r.tx.amount,0);
+        const parts=[];
+        if(LF.type!=='payment') parts.push(`📦 ${fmtMoney(mSup)}`);
+        if(LF.type!=='supply') parts.push(`💵 ${fmtMoney(mPaid)}`);
+        rows+=`<tr class="month-row"><td colspan="6">📅 ${monthLabel(mk)}
+          <div class="msub">${parts.join(' &nbsp; ')} &nbsp; (${inM.length} ${LANG==='en'&&inM.length===1?'entry':t('entriesWord')})</div></td></tr>`;
+      }
         const edited = tx.editLog && tx.editLog.length>0;
         let auditHtml='';
         if(currentMode==='admin'){
@@ -696,10 +752,32 @@
           <td>${tx.type==='supply'?fmtMoney(tx.rate):'-'}</td>
           <td style="white-space:nowrap;">${tx.type==='supply'?fmtRO(tx.roundOff):'-'}</td>
           <td>${fmtMoney(tx.amount)}</td>
-          <td style="font-weight:700;">${fmtMoney(running)}</td>
+          <td style="font-weight:700;">${fmtMoney(rowBal)}</td>
         </tr>`;
-      });
-    }
+    });
+    if(showOpening && LF.order==='new') rows+=openingRow;
+
+    // filter controls + month summary
+    const chip=(k,v,label)=>`<button class="chip ${LF[k]===v?'on':''}" onclick="A.setLedgerFilter('${k}','${v}')">${label}</button>`;
+    const monthOpts=`<option value="all" ${LF.month==='all'?'selected':''}>${t('allMonths')}</option>`
+      +L.months.map(m=>`<option value="${m}" ${LF.month===m?'selected':''}>${monthLabel(m)}</option>`).join('');
+    const filterBar = txs.length===0 ? '' : `
+      <div class="lf-bar">
+        ${chip('type','all',t('fAll'))}${chip('type','supply','📦 '+t('supply'))}${chip('type','payment','💵 '+t('payment'))}
+      </div>
+      <div class="row" style="align-items:flex-start;">
+        <div style="flex:2;"><select onchange="A.setLedgerFilter('month',this.value)" style="margin-bottom:8px;padding:10px;font-size:15px;">${monthOpts}</select></div>
+        <div style="flex:1;"><button class="chip on" style="width:100%;padding:11px 8px;background:#374151;border-color:#374151;" onclick="A.setLedgerFilter('order','${LF.order==='new'?'old':'new'}')">${LF.order==='new'?t('newestFirst'):t('oldestFirst')} ⇅</button></div>
+      </div>`;
+    const mi=L.monthInfo;
+    const monthCard = !mi ? '' : `
+      <div class="card" style="background:#f9fafb;padding:12px;font-size:14px;">
+        <div style="font-weight:700;margin-bottom:6px;">📅 ${monthLabel(LF.month)}</div>
+        <div style="display:flex;justify-content:space-between;"><span>${t('monthStart')}</span><b>${fmtMoney(Math.abs(mi.start))} ${dueLabel(mi.start)}</b></div>
+        <div style="display:flex;justify-content:space-between;color:var(--brand);"><span>+ ${t('supply')}</span><b>${fmtMoney(mi.sup)}</b></div>
+        <div style="display:flex;justify-content:space-between;color:#1e40af;"><span>− ${t('payment')}</span><b>${fmtMoney(mi.paid)}</b></div>
+        <div style="display:flex;justify-content:space-between;border-top:1px solid #e5e7eb;margin-top:6px;padding-top:6px;"><span>${t('monthEnd')}</span><b>${fmtMoney(Math.abs(mi.end))} ${dueLabel(mi.end)}</b></div>
+      </div>`;
 
     const backFn = currentMode==='admin'?'A.goAdminHome()':currentMode==='staff'?'A.goStaffHome()':'A.goSupplierGate()';
     const addBtn = (currentMode==='staff'||currentMode==='admin')
@@ -771,6 +849,8 @@
       ${addBtn}
       <div class="card" style="overflow-x:auto;">
         <div style="font-weight:700;margin-bottom:8px;">${t('history')}</div>
+        ${filterBar}
+        ${monthCard}
         <table>
           <thead><tr><th>${t('date')}</th><th>${t('qtyCol')}</th><th>${t('rateCol')}</th><th>${t('roCol')}</th><th>${t('amtCol')}</th><th>${t('balCol')}</th></tr></thead>
           <tbody>${rows}</tbody>
@@ -1247,8 +1327,17 @@
     const s=DATA.suppliers.find(x=>x.id===id);
     if(!s) return;
     const bal=supplierBalance(id);
-    const txs=supplierTx(id);
+    const L=filteredLedger(id);
+    const txs=L.shown.map(r=>r.tx);
     let body=`${s.name} — ${t('appTitle')}\n📱 ${s.phone||''}\n\n`;
+    const filtered = LF.type!=='all' || LF.month!=='all';
+    if(filtered){
+      body+=`${t('showing')}: ${LF.month==='all'?t('allMonths'):monthLabel(LF.month)} — ${LF.type==='all'?t('fAll'):LF.type==='supply'?t('supply'):t('payment')}\n`;
+      if(L.monthInfo) body+=`${t('monthStart')}: ${fmtMoney(Math.abs(L.monthInfo.start))} ${dueLabel(L.monthInfo.start)} | ${t('monthEnd')}: ${fmtMoney(Math.abs(L.monthInfo.end))} ${dueLabel(L.monthInfo.end)}\n`;
+      const fs=txs.filter(x=>x.type==='supply').reduce((a,x)=>a+x.amount,0), fp=txs.filter(x=>x.type!=='supply').reduce((a,x)=>a+x.amount,0);
+      body+=`${t('supply')}: ${fmtMoney(fs)} | ${t('payment')}: ${fmtMoney(fp)}\n\n`;
+      body+=`${LANG==='bn'?'সম্পূর্ণ হিসাব':'Overall'}:\n`;
+    }
     if(bal.opening) body+=`${t('openingBalanceLabel')}: ${fmtMoney(Math.abs(bal.opening))} ${bal.opening>0?'(Due)':'(Advance)'}\n`;
     body+=`${t('totalSupplied')}: ${fmtMoney(bal.supplied)} | ${t('totalPaid')}: ${fmtMoney(bal.paid)}\n`;
     body+=`${bal.due===0?t('clear'):bal.due>0?t('balanceDue'):t('balanceAdv')}: ${fmtMoney(Math.abs(bal.due))}\n\n`;
@@ -1534,7 +1623,7 @@
     showAddSupplier, saveSupplier, regenCode, showSupplierCodeScreen,
     editSupplierPhone, saveSupplierPhone, deleteSupplier,
     showOpeningBalance, saveOpeningBalance, clearOpeningBalance,
-    printStatement, downloadLedger
+    printStatement, downloadLedger, setLedgerFilter
   };
 
   loadData().then(render);
